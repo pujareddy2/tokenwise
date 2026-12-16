@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Lint, Typecheck, Test, and Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      # TODO: Once Vitest and the minimum 8 automated tests are implemented,
+      # replace `--if-present` with a mandatory `npm run test` step.
+      - name: Run automated tests (pending Vitest setup)
+        run: npm run test --if-present
+
+      - name: Build production bundle
+        env:
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+        run: npm run build
