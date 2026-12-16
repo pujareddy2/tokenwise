@@ -16,12 +16,12 @@
 **Stuck on:** The deterministic cost engine, AI intake, results page, and backend features remain for later build days; no pricing or optimisation behavior was added to this Day 2 slice.
 **Tomorrow:** Implement the deterministic cost-engine foundation and its initial tests using the researched catalogue and documented non-double-counting rules.
 
-## Day 3 — YYYY-MM-DD
-**Hours worked:** TODO
-**Shipped today:** TODO
-**Learned:** TODO
-**Stuck on:** TODO
-**Tomorrow:** TODO
+## Day 3 — 2026-12-16
+**Hours worked:** 1
+**Shipped today:** Implemented the deterministic six-stage cost engine for baseline cost, quality-constrained downgrade, routing, prompt caching, batch pricing, and the Meterline 20% discount; added workload-level cache-write allocation, validation for numeric inputs and provider metadata, savings reconciliation, routing quality guards, and a 13-test Vitest suite covering cost calculations, routing, caching, batch stacking, Meterline, invalid input, missing pricing, and rounding reconciliation. Ran tests, lint, typecheck, and production build successfully.
+**Learned:** Downgrade must select the cheapest verified model allowed by the task-specific quality requirement, while routing remains a separate 40/60 traffic assumption with explicit frontier and small-primary exclusions. Reconciliation must use unrounded internal totals before rounding displayed aggregates to avoid false failures across small workloads.
+**Stuck on:** The engine still depends on verified provider pricing, cache, batch, and task-tier metadata; unsupported or unverified model capabilities are excluded from authoritative optimization calculations.
+**Tomorrow:** Integrate the verified cost-engine outputs into the results experience without changing the deterministic calculation policy.
 
 ## Day 4 — YYYY-MM-DD
 **Hours worked:** TODO
