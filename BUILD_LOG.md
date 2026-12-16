@@ -23,12 +23,12 @@
 **Stuck on:** The engine still depends on verified provider pricing, cache, batch, and task-tier metadata; unsupported or unverified model capabilities are excluded from authoritative optimization calculations.
 **Tomorrow:** Integrate the verified cost-engine outputs into the results experience without changing the deterministic calculation policy.
 
-## Day 4 — YYYY-MM-DD
-**Hours worked:** TODO
-**Shipped today:** TODO
-**Learned:** TODO
-**Stuck on:** TODO
-**Tomorrow:** TODO
+## Day 4 — 2026-12-16
+**Hours worked:** Not recorded
+**Shipped today:** Centralized the server-only GPT-4.1-mini model and pricing configuration, reserved for the complete serialized intake request, enforced the 800 output-token limit, and connected Supabase-backed IP rate limiting and atomic daily spend protection to the AI intake API. Added strict Structured Outputs and Zod validation, then integrated AI intake into the existing workload form with editable extracted fields, visible missing/inferred values, and manual-entry fallback. Added mocked API, route, form, and safety regression coverage; the verification suite contains 48 passing tests.
+**Learned:** Intake safety must be enforced before every provider request and reconciled against actual usage afterward. Complete-request reservation bounds and explicit field provenance prevent incomplete or inferred AI output from being mistaken for user-provided workload data.
+**Stuck on:** OpenAI and Supabase interactions were mocked during verification; no live integration test was run. The workload form currently saves locally and is not yet connected to the deterministic cost engine, so cost results are not produced from form submission.
+**Tomorrow:** Connect the verified workload data to the results experience and deterministic cost-engine outputs without changing the established calculation policy.
 
 ## Day 5 — YYYY-MM-DD
 **Hours worked:** TODO

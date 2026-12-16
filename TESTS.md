@@ -1,37 +1,41 @@
-# TESTS.md — Automated Test Inventory
+# TESTS.md - Automated Test Inventory
 
-> **Status:** Initial inventory template. Automated tests have **not** been implemented or executed yet (`TODO`).  
-> **Minimum Assignment Requirement:** At least **8 automated tests** total — **≥ 5 tests on the deterministic cost engine** (including **at least 1 test proving optimization levers are not double-counted**) and **≥ 2 tests on validating LLM output**.
+> **Status:** Day 4 automated tests are implemented and executed. The suite contains 48 passing tests across the deterministic cost engine, intake schemas/provider handling, workload-form integration, intake route, and Supabase safety boundaries. OpenAI and Supabase interactions are mocked; no live integration test was run.
+> **Minimum Assignment Requirement:** At least **8 automated tests** total - **at least 5 tests on the deterministic cost engine** (including **at least 1 test proving optimization levers are not double-counted**) and **at least 2 tests on validating LLM output**. The current suite exceeds this minimum.
 
 ---
 
 ## How to Run Tests
 
 ```bash
-# TODO: Configure Vitest & React Testing Library scripts in package.json, then document exact commands:
-# npm run test
-# npm run test:e2e
+npm.cmd test
+npm.cmd run lint
+npm.cmd run typecheck
+npm.cmd run build
 ```
 
 ---
 
-## Planned Test Inventory
+## Test Inventory
 
-| Test ID | Category | File Name (`TODO`) | What It Covers | How to Run | Status |
+| Test ID | Category | File Name | What It Covers | How to Run | Status |
 |---|---|---|---|---|---|
-| `T-01` | Cost Engine (1/5) | `tests/unit/cost-engine.test.ts` | Baseline monthly and annual cost calculation from official per-1M-token rates | `TODO` | `TODO` |
-| `T-02` | Cost Engine (2/5) | `tests/unit/cost-engine.test.ts` | Model downgrade selection honoring `qualityRequirement` (`must_stay_frontier` vs `good_enough` vs `cheapest_that_works`) | `TODO` | `TODO` |
-| `T-03` | Cost Engine (3/5) | `tests/unit/cost-engine.test.ts` | Prompt caching and batch pricing math (including unsupported provider cases returning `$0` savings) | `TODO` | `TODO` |
-| `T-04` | Cost Engine (4/5) — **No Double-Counting** | `tests/unit/cost-engine.test.ts` | Proves sequential lever waterfall prevents double-counting (e.g., caching applies to downgraded/routed model, sum of lever deltas equals `baseline - optimised`) | `TODO` | `TODO` |
-| `T-05` | Cost Engine (5/5) | `tests/unit/cost-engine.test.ts` | Model routing split, Meterline 20% committed capacity math, and `>$1,000` / `<$50` threshold flags | `TODO` | `TODO` |
-| `T-06` | LLM Output Validation (1/2) | `tests/unit/intake-schema.test.ts` | Valid structured LLM JSON output passes Zod schema and preserves `inferredFields` annotations | `TODO` | `TODO` |
-| `T-07` | LLM Output Validation (2/2) | `tests/unit/intake-schema.test.ts` | Malformed JSON, negative/zero tokens, unknown model IDs, or out-of-range percentages fail Zod validation and trigger manual fallback | `TODO` | `TODO` |
-| `T-08` | Security / PII Isolation | `tests/unit/report-sanitization.test.ts` | Public report DTO serializer omits `email` and `companyName` completely | `TODO` | `TODO` |
-| `T-09` | UI / Component (Optional+) | `tests/components/workload-form.test.tsx` | Multi-line form editing, `localStorage` persistence, and `"Inferred"` field review badges | `TODO` | `TODO` |
-| `T-10` | UI / Thresholds (Optional+) | `tests/components/results-thresholds.test.tsx` | Renders Meterline CTA for `>$1,000/mo` savings and honest price-drop signup for `<$50/mo` | `TODO` | `TODO` |
+| `T-01` | Cost Engine | `src/lib/cost-engine/index.test.ts` | Baseline, downgrade, routing, caching, batch, Meterline, validation, missing pricing, and reconciliation behavior | `npm.cmd test` | **Pass** (13 tests) |
+| `T-02` | Cost Engine - **No Double-Counting** | `src/lib/cost-engine/index.test.ts` | Sequential lever waterfall and reconciliation prove total savings equal current minus optimized cost | `npm.cmd test` | **Pass** |
+| `T-03` | Intake Schema | `src/lib/intake.test.ts` | Request bounds, valid structured output, provenance, missing values, model relationships, and invalid output rejection | `npm.cmd test` | **Pass** (11 tests) |
+| `T-04` | OpenAI Provider Handling | `src/lib/intake.test.ts` | Full-request input bound, 800-token output bound, timeout through body parsing, refusal detection, and malformed response handling | `npm.cmd test` | **Pass** |
+| `T-05` | Intake Route | `src/app/api/intake/route.test.ts` | Mocked successful extraction, actual-usage reconciliation, invalid output, timeout, refusal, provider errors, missing API key, rate limits, daily cap, reservation failure, and failed reconciliation | `npm.cmd test` | **Pass** (6 tests) |
+| `T-06` | Workload Form Integration | `src/components/WorkloadForm.test.ts` | Validated extraction population, editable values, missing-field preservation, invalid extraction rejection, and manual fallback error handling | `npm.cmd test` | **Pass** (5 tests) |
+| `T-07` | Supabase Safety Boundary | `src/server/intake/safety.test.ts` | Hashed IPs, authenticated RPC URLs/payloads, missing configuration, network/RPC failures, rate limiting, daily-cap denial, and reconciliation behavior | `npm.cmd test` | **Pass** (13 tests) |
+| `T-08` | Verification | Repository-wide | Lint, TypeScript checking, and production build | Separate commands below | **Pass** |
 
 ---
 
 ## Latest Verification Result
 
-- `TODO: Record actual test runner output and CI run link only after tests are implemented and executed.`
+- `npm.cmd test` - **Pass**: 5 test files, 48 tests passed.
+- `npm.cmd run lint` - **Pass**.
+- `npm.cmd run typecheck` - **Pass**.
+- `npm.cmd run build` - **Pass**.
+- External OpenAI and Supabase interactions were mocked. These results do not claim live provider or database connectivity.
+- The workload form currently saves locally and is not yet connected to the deterministic cost engine.

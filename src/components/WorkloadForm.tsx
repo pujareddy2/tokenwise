@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { IntakeErrorResponseSchema, IntakeResponseSchema, type IntakeFieldName, type IntakeResponse } from "@/lib/intake";
 import {
   createDefaultWorkloadLine,
   MODELS_BY_PROVIDER,
@@ -13,7 +14,23 @@ import {
 } from "@/lib/workload";
 
 type FieldName = keyof WorkloadLine;
+type EditableFieldName = Exclude<FieldName, "id">;
 type ErrorMap = Record<string, string>;
+
+export type WorkloadDraft = {
+  id: string;
+  provider: WorkloadLine["provider"] | null;
+  modelId: string | null;
+  monthlyRequests: number | null;
+  averageInputTokens: number | null;
+  averageOutputTokens: number | null;
+  taskType: WorkloadLine["taskType"] | null;
+  qualityRequirement: WorkloadLine["qualityRequirement"] | null;
+  repeatedPrefixShare: number | null;
+  eligibleRequests: number | null;
+  inferredFields?: IntakeFieldName[];
+  missingFields?: IntakeFieldName[];
+};
 
 const FIELD_LABELS: Record<FieldName, string> = {
   id: "Row",
@@ -28,7 +45,7 @@ const FIELD_LABELS: Record<FieldName, string> = {
   eligibleRequests: "Requests eligible to wait 24 hours",
 };
 
-function getErrors(lines: WorkloadLine[]): ErrorMap {
+function getErrors(lines: WorkloadDraft[]): ErrorMap {
   const result = WorkloadLinesSchema.safeParse(lines);
   if (result.success) return {};
 
@@ -41,14 +58,38 @@ function getErrors(lines: WorkloadLine[]): ErrorMap {
   }, {});
 }
 
+export function intakeResponseToDrafts(response: IntakeResponse): WorkloadDraft[] {
+  return response.lines.map((line) => ({
+    id: line.id,
+    provider: line.provider,
+    modelId: line.modelId,
+    monthlyRequests: line.monthlyRequests,
+    averageInputTokens: line.averageInputTokens,
+    averageOutputTokens: line.averageOutputTokens,
+    taskType: line.taskType,
+    qualityRequirement: line.qualityRequirement,
+    repeatedPrefixShare: line.repeatedPrefixShare,
+    eligibleRequests: line.eligibleRequests,
+    inferredFields: line.inferredFields,
+    missingFields: line.missingFields,
+  }));
+}
+
+export function updateWorkloadDraft(lines: WorkloadDraft[], index: number, field: EditableFieldName, value: string | number | null): WorkloadDraft[] {
+  return lines.map((line, lineIndex) => lineIndex === index ? { ...line, [field]: value } : line);
+}
+
 function fieldId(rowIndex: number, field: FieldName) {
   return `workload-${rowIndex}-${field}`;
 }
 
 export function WorkloadForm() {
-  const [lines, setLines] = useState<WorkloadLine[]>(() => [createDefaultWorkloadLine("line-1")]);
+  const [lines, setLines] = useState<WorkloadDraft[]>(() => [createDefaultWorkloadLine("line-1")]);
   const [hydrated, setHydrated] = useState(false);
   const [restoreMessage, setRestoreMessage] = useState("");
+  const [intakeDescription, setIntakeDescription] = useState("");
+  const [intakeStatus, setIntakeStatus] = useState<"idle" | "loading" | "error" | "success">("idle");
+  const [intakeMessage, setIntakeMessage] = useState("");
   const errors = useMemo(() => getErrors(lines), [lines]);
   const isValid = Object.keys(errors).length === 0;
 
@@ -86,10 +127,8 @@ export function WorkloadForm() {
     }
   }, [hydrated, lines]);
 
-  function updateLine(index: number, field: FieldName, value: string | number) {
-    setLines((current) => current.map((line, lineIndex) =>
-      lineIndex === index ? { ...line, [field]: value } : line,
-    ));
+  function updateLine(index: number, field: EditableFieldName, value: string | number | null) {
+    setLines((current) => updateWorkloadDraft(current, index, field, value));
   }
 
   function updateProvider(index: number, provider: WorkloadLine["provider"]) {
@@ -115,6 +154,42 @@ export function WorkloadForm() {
       : "Review the highlighted fields before continuing.");
   }
 
+  async function handleIntake() {
+    if (intakeDescription.trim().length < 10) {
+      setIntakeStatus("error");
+      setIntakeMessage("Describe the workload in at least 10 characters.");
+      return;
+    }
+
+    setIntakeStatus("loading");
+    setIntakeMessage("");
+    try {
+      const response = await fetch("/api/intake", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ description: intakeDescription }),
+      });
+      const payload: unknown = await response.json();
+      if (!response.ok) {
+        const error = IntakeErrorResponseSchema.safeParse(payload);
+        throw new Error(error.success ? error.data.message : "AI intake could not be completed.");
+      }
+      const parsed = IntakeResponseSchema.safeParse(payload);
+      if (!parsed.success) throw new Error("AI intake returned invalid workload data.");
+
+      const drafts = intakeResponseToDrafts(parsed.data);
+      setLines(drafts);
+      setIntakeStatus("success");
+      const missingCount = drafts.reduce((count, line) => count + (line.missingFields?.length ?? 0), 0);
+      setIntakeMessage(missingCount > 0
+        ? `Workload extracted. Complete the ${missingCount} missing field${missingCount === 1 ? "" : "s"} before saving.`
+        : "Workload extracted. Review the fields before saving.");
+    } catch (error) {
+      setIntakeStatus("error");
+      setIntakeMessage(error instanceof Error ? error.message : "AI intake failed. Enter the workload manually.");
+    }
+  }
+
   return (
     <section className="mt-10 rounded-3xl border border-zinc-200 bg-white p-5 shadow-[0_24px_70px_-45px_rgba(24,24,27,0.45)] sm:p-8" aria-labelledby="workload-heading">
       <div className="flex flex-col gap-3 border-b border-zinc-100 pb-6 sm:flex-row sm:items-end sm:justify-between">
@@ -127,6 +202,17 @@ export function WorkloadForm() {
       </div>
 
       {restoreMessage && <p className="mt-5 rounded-xl border border-indigo-100 bg-indigo-50 px-4 py-3 text-sm text-indigo-800" role="status">{restoreMessage}</p>}
+
+      <div className="mt-6 rounded-2xl border border-indigo-100 bg-indigo-50/60 p-4 sm:p-5">
+        <label htmlFor="intake-description" className="block text-sm font-semibold text-zinc-900">Describe a workload in your own words</label>
+        <p className="mt-1 text-sm leading-6 text-zinc-600">AI can draft workload fields for review. Missing or inferred values remain visible for you to confirm.</p>
+        <textarea id="intake-description" value={intakeDescription} maxLength={1500} onChange={(event) => setIntakeDescription(event.target.value)} aria-describedby="intake-description-help" className="field-control mt-3 min-h-28 resize-y" placeholder="Example: We run 40,000 support chats each month..." />
+        <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <span id="intake-description-help" className="text-xs text-zinc-500">{intakeDescription.length}/1500 characters</span>
+          <button type="button" onClick={handleIntake} disabled={intakeStatus === "loading"} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60">{intakeStatus === "loading" ? "Extracting…" : "Extract workload"}</button>
+        </div>
+        {intakeMessage && <p className={`mt-3 text-sm ${intakeStatus === "error" ? "text-red-700" : "text-indigo-800"}`} role="status">{intakeMessage}</p>}
+      </div>
 
       <form className="mt-6 space-y-5" onSubmit={handleSubmit} noValidate>
         {lines.map((line, index) => (
@@ -141,16 +227,20 @@ export function WorkloadForm() {
             </div>
 
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-              <SelectField id={fieldId(index, "provider")} label={FIELD_LABELS.provider} value={line.provider} options={PROVIDERS.map((provider) => ({ value: provider, label: provider }))} error={errors[`${index}.provider`]} onChange={(value) => updateProvider(index, value as WorkloadLine["provider"])} />
-              <SelectField id={fieldId(index, "modelId")} label={FIELD_LABELS.modelId} value={line.modelId} options={MODELS_BY_PROVIDER[line.provider].map((model) => ({ value: model.id, label: `${model.name} · ${model.tier}` }))} error={errors[`${index}.modelId`]} onChange={(value) => updateLine(index, "modelId", value)} />
+              <SelectField id={fieldId(index, "provider")} label={FIELD_LABELS.provider} value={line.provider ?? ""} options={PROVIDERS.map((provider) => ({ value: provider, label: provider }))} error={errors[`${index}.provider`]} onChange={(value) => updateProvider(index, value as WorkloadLine["provider"])} />
+              <SelectField id={fieldId(index, "modelId")} label={FIELD_LABELS.modelId} value={line.modelId ?? ""} options={line.provider ? MODELS_BY_PROVIDER[line.provider].map((model) => ({ value: model.id, label: `${model.name} - ${model.tier}` })) : []} error={errors[`${index}.modelId`]} onChange={(value) => updateLine(index, "modelId", value)} />
               <NumberField id={fieldId(index, "monthlyRequests")} label={FIELD_LABELS.monthlyRequests} value={line.monthlyRequests} min={0} error={errors[`${index}.monthlyRequests`]} onChange={(value) => updateLine(index, "monthlyRequests", value)} />
               <NumberField id={fieldId(index, "averageInputTokens")} label={FIELD_LABELS.averageInputTokens} value={line.averageInputTokens} min={0} error={errors[`${index}.averageInputTokens`]} onChange={(value) => updateLine(index, "averageInputTokens", value)} />
               <NumberField id={fieldId(index, "averageOutputTokens")} label={FIELD_LABELS.averageOutputTokens} value={line.averageOutputTokens} min={0} error={errors[`${index}.averageOutputTokens`]} onChange={(value) => updateLine(index, "averageOutputTokens", value)} />
-              <SelectField id={fieldId(index, "taskType")} label={FIELD_LABELS.taskType} value={line.taskType} options={TASK_TYPES.map((task) => ({ value: task, label: task }))} error={errors[`${index}.taskType`]} onChange={(value) => updateLine(index, "taskType", value)} />
-              <SelectField id={fieldId(index, "qualityRequirement")} label={FIELD_LABELS.qualityRequirement} value={line.qualityRequirement} options={QUALITY_REQUIREMENTS.map((quality) => ({ value: quality, label: quality }))} error={errors[`${index}.qualityRequirement`]} onChange={(value) => updateLine(index, "qualityRequirement", value)} />
+              <SelectField id={fieldId(index, "taskType")} label={FIELD_LABELS.taskType} value={line.taskType ?? ""} options={TASK_TYPES.map((task) => ({ value: task, label: task }))} error={errors[`${index}.taskType`]} onChange={(value) => updateLine(index, "taskType", value)} />
+              <SelectField id={fieldId(index, "qualityRequirement")} label={FIELD_LABELS.qualityRequirement} value={line.qualityRequirement ?? ""} options={QUALITY_REQUIREMENTS.map((quality) => ({ value: quality, label: quality }))} error={errors[`${index}.qualityRequirement`]} onChange={(value) => updateLine(index, "qualityRequirement", value)} />
               <NumberField id={fieldId(index, "repeatedPrefixShare")} label={FIELD_LABELS.repeatedPrefixShare} value={line.repeatedPrefixShare} min={0} max={100} suffix="%" error={errors[`${index}.repeatedPrefixShare`]} onChange={(value) => updateLine(index, "repeatedPrefixShare", value)} />
               <NumberField id={fieldId(index, "eligibleRequests")} label={FIELD_LABELS.eligibleRequests} value={line.eligibleRequests} min={0} error={errors[`${index}.eligibleRequests`]} onChange={(value) => updateLine(index, "eligibleRequests", value)} />
             </div>
+            {((line.missingFields?.length ?? 0) > 0 || (line.inferredFields?.length ?? 0) > 0) && <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+              {line.missingFields && line.missingFields.length > 0 && <p><strong>Missing:</strong> {line.missingFields.map((field) => FIELD_LABELS[field]).join(", ")}</p>}
+              {line.inferredFields && line.inferredFields.length > 0 && <p className={line.missingFields && line.missingFields.length > 0 ? "mt-1" : ""}><strong>Inferred—review:</strong> {line.inferredFields.map((field) => FIELD_LABELS[field]).join(", ")}</p>}
+            </div>}
           </fieldset>
         ))}
 
@@ -172,10 +262,10 @@ function SelectField({ id, label, value, options, error, onChange }: SelectField
   return <FieldShell id={id} label={label} error={error}><select id={id} value={value} onChange={(event) => onChange(event.target.value)} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} className="field-control"><option value="" disabled>Select {label.toLowerCase()}</option>{options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></FieldShell>;
 }
 
-type NumberFieldProps = { id: string; label: string; value: number; min: number; max?: number; suffix?: string; error?: string; onChange: (value: number) => void };
+type NumberFieldProps = { id: string; label: string; value: number | null; min: number; max?: number; suffix?: string; error?: string; onChange: (value: number | null) => void };
 
 function NumberField({ id, label, value, min, max, suffix, error, onChange }: NumberFieldProps) {
-  return <FieldShell id={id} label={label} error={error}><div className="relative"><input id={id} type="number" value={Number.isNaN(value) ? "" : value} min={min} max={max} step="any" inputMode="decimal" onChange={(event) => onChange(event.target.value === "" ? Number.NaN : Number(event.target.value))} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} className="field-control pr-10" />{suffix && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-zinc-400">{suffix}</span>}</div></FieldShell>;
+  return <FieldShell id={id} label={label} error={error}><div className="relative"><input id={id} type="number" value={value === null || Number.isNaN(value) ? "" : value} min={min} max={max} step="any" inputMode="decimal" onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))} aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined} className="field-control pr-10" />{suffix && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-zinc-400">{suffix}</span>}</div></FieldShell>;
 }
 
 function FieldShell({ id, label, error, children }: { id: string; label: string; error?: string; children: ReactNode }) {
