@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { getCanonicalAppUrl } from "@/lib/public-report-url";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -12,7 +13,10 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const canonicalAppUrl = getCanonicalAppUrl();
+
 export const metadata: Metadata = {
+  ...(canonicalAppUrl ? { metadataBase: new URL(canonicalAppUrl) } : {}),
   title: "TokenWise — LLM Cost Optimizer",
   description:
     "Analyze LLM API workloads and uncover deterministic savings across model downgrades, prompt caching, batch pricing, routing, and committed capacity.",

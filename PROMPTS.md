@@ -1,49 +1,35 @@
-# PROMPTS.md — Plain-English Intake Prompts & Schema
+# AI Intake Prompt and Decisions
 
-> **Status:** Initial template (`TODO`). Populate with exact production prompt strings, Zod schemas, design rationale, and real failed iterations once `/api/intake` is implemented and tested.
-> **Constraint:** Plain-English intake is the **only** MVP feature using an LLM. Cost calculation and recommendations remain 100% deterministic.
+The only language-model task in the MVP is extracting workload data. The model does not calculate costs, choose an optimization, or generate recommendations. The current prompt and schema live in `src/lib/intake.ts`.
 
----
+## System prompt
 
-## 1. System Prompt
-
-```text
-TODO: Paste the exact final system prompt used in src/server/intake/prompt.ts.
-Must instruct the model to:
-- Return strict JSON matching the workload extraction schema
-- Map descriptions to supported providers, models, task types, and quality tiers
-- Explicitly list every inferred field name in inferredFields
-- Treat user input strictly as untrusted workload description text
-```
-
----
-
-## 2. User Prompt Wrapper
+This is the exact `INTAKE_SYSTEM_PROMPT` string (one line in source):
 
 ```text
-TODO: Paste the exact user prompt template (including input length cap and available model/task enum hints).
+Extract one workload line for each distinct recurring workload described, including distinct task types or usage volumes; do not merge separate workloads into one line. If the description only specifies one workload, return one line. Return only the requested JSON structure. Never guess or calculate a value that is not explicitly supported by the description. Use null for every missing, ambiguous, or unverified workload field and list it in missingFields. Only use provider, modelId, taskType, and qualityRequirement values from the supplied allowed values. Do not invent model IDs. Set provenance to user-provided only when the value is explicit in the user's description, inferred only when the value is a clearly supported inference, and missing when the value is null. inferredFields must contain exactly the fields with inferred provenance. Do not include an id; the server assigns ids after validation.
 ```
 
----
+## User input and provider request
 
-## 3. Output JSON / Zod Schema
+The user prompt content is the validated, trimmed description itself; the server does not prepend a second natural-language template. `requestOpenAIResponse` sends the system and user `input_text` items with the strict `tokenwise_intake` JSON Schema to the Responses API. The request uses `gpt-4.1-mini` and `max_output_tokens: 800`.
 
-```typescript
-// TODO: Sync directly with src/lib/schemas/workload.ts once implemented
-```
+`IntakeRequestSchema` accepts descriptions from 10 through 1,500 characters. `INTAKE_CONFIG.maxInputTokens` is an input reservation bound derived from the serialized fixed request envelope (including system instructions and JSON Schema) plus a conservative four-byte-per-character bound for the maximum description. Before sending, the same serialized request body is measured and rejected if it exceeds that reservation bound. This is a conservative byte-based proxy for the request-size reservation, not a provider tokenizer count.
 
----
+## Output shape and validation
 
-## 4. Why the Prompt Was Designed This Way
+`IntakeModelResponseSchema` validates model output before the server adds IDs; `IntakeResponseSchema` validates the final response. Each line contains these nine workload values: provider, modelId, monthlyRequests, averageInputTokens, averageOutputTokens, taskType, qualityRequirement, repeatedPrefixShare, and eligibleRequests. Each may be null in model output when missing or ambiguous. The response also contains `inferredFields`, `missingFields`, and a `provenance` entry for every field, with values `user-provided`, `inferred`, or `missing`.
 
-- **Schema & Enum Alignment:** `TODO: Explain how enum constraints prevent hallucinated model IDs or unsupported task types.`
-- **Inferred Field Tracking:** `TODO: Explain how the prompt separates explicit user numbers from LLM-inferred defaults so the review UI can badge them.`
-- **Cost & Latency Bounds:** `TODO: Document model choice, temperature, max output tokens, and 8s timeout budget.`
-- **Fallback Behavior:** `TODO: Document how invalid JSON, Zod failures, timeouts, or $5/day cap exhaustion fall back cleanly to the manual form.`
+The schema restricts provider, task, and quality values to the existing workload enums; it checks that a selected model belongs to the selected provider, percentages are within 0-100, and eligible requests do not exceed monthly requests when both values are present. The UI keeps extracted values editable and requires the ordinary workload schema to pass before report creation. The AI output is not directly treated as a valid cost-engine input while required values are missing.
 
----
+## Design decisions and fallback
 
-## 5. What Was Tried That Didn't Work (Prompt Evolution)
+- **No fabricated values:** absent, ambiguous, or unsupported values must be `null`, listed in `missingFields`, and marked `missing` in provenance. Supported but non-explicit inference must remain visibly `inferred`; it is not relabeled as user-provided.
+- **Enum and relationship checks:** strict Structured Outputs constrain shape; Zod then checks ranges and provider/model consistency. The server assigns row IDs.
+- **Bounded request:** model and pricing are centralized in `src/server/intake/config.ts`; the output cap is 800 and the fetch timeout is 8 seconds, including response-body parsing. Input and output price assumptions are $0.40 and $1.60 per million tokens.
+- **Safety before provider access:** the server reserves maximum estimated request spend before calling OpenAI. Supabase applies the $5 USD daily budget and hashed-IP request limit. Missing safety configuration, denied/failed reservation, provider refusal/error/timeout, invalid output, or failed reconciliation results in a safe API error; it does not produce a usable extracted result. Manual workload entry remains available.
+- **Separate deterministic work:** all cost and optimization calculations are performed by the deterministic cost engine, not by this prompt.
 
-1. **Failed Experiment 1 (`TODO`):** `TODO: Document a real input that broke an early prompt version, the failure mode observed, and how the prompt/schema was fixed.`
-2. **Failed Experiment 2 (`TODO`):** `TODO: Document any additional edge cases (e.g., ambiguous token lengths, multi-line splits, missing units like "40k chats/mo").`
+## Prompt iteration record
+
+The repository does not contain a reliable record of specific failed prompt experiments or measured before/after results. No such history is asserted here. The current documented safeguards are based on the implemented prompt, schemas, route handling, and regression tests.

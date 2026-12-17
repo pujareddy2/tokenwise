@@ -1,5 +1,7 @@
 # ARCHITECTURE_PLAN.md — TokenWise System Architecture
 
+> **Historical document:** This is the original pre-implementation blueprint, not a description of the current stack or completed behavior. For the implementation as it exists now, see [ARCHITECTURE.md](./ARCHITECTURE.md). Planned tools and integrations below (including shadcn/ui, React Testing Library, Playwright, and GitHub Actions) are not implied to be installed or implemented.
+
 **Project:** TokenWise (LLM Cost Optimizer for Meterline)  
 **Status:** Architectural Blueprint (Pre-Implementation)  
 **Source of Truth:** [DAY1_REQUIREMENTS.md](file:///c:/Desktop/projects/llm/DAY1_REQUIREMENTS.md) and Original Round 1 Assignment Brief  

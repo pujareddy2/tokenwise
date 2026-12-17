@@ -1,41 +1,41 @@
-# TESTS.md - Automated Test Inventory
+# Automated Testing
 
-> **Status:** Day 4 automated tests are implemented and executed. The suite contains 48 passing tests across the deterministic cost engine, intake schemas/provider handling, workload-form integration, intake route, and Supabase safety boundaries. OpenAI and Supabase interactions are mocked; no live integration test was run.
-> **Minimum Assignment Requirement:** At least **8 automated tests** total - **at least 5 tests on the deterministic cost engine** (including **at least 1 test proving optimization levers are not double-counted**) and **at least 2 tests on validating LLM output**. The current suite exceeds this minimum.
+## Framework and commands
 
----
-
-## How to Run Tests
+The project uses Vitest 2 with the Node test environment (`vitest.config.ts`). Tests run with `npm test` (`vitest run`). The suite uses local fixtures and mocked `fetch`/Supabase/Resend responses; it does not make live OpenAI, Supabase, or Resend requests and sends no email.
 
 ```bash
-npm.cmd test
-npm.cmd run lint
-npm.cmd run typecheck
-npm.cmd run build
+npm test
+npm run lint
+npm run typecheck
+npm run build
 ```
 
----
+## Current automated coverage
 
-## Test Inventory
+The latest recorded Day 5 Task 6 run contained **103 tests across 16 test files**. Coverage is organized around these areas:
 
-| Test ID | Category | File Name | What It Covers | How to Run | Status |
-|---|---|---|---|---|---|
-| `T-01` | Cost Engine | `src/lib/cost-engine/index.test.ts` | Baseline, downgrade, routing, caching, batch, Meterline, validation, missing pricing, and reconciliation behavior | `npm.cmd test` | **Pass** (13 tests) |
-| `T-02` | Cost Engine - **No Double-Counting** | `src/lib/cost-engine/index.test.ts` | Sequential lever waterfall and reconciliation prove total savings equal current minus optimized cost | `npm.cmd test` | **Pass** |
-| `T-03` | Intake Schema | `src/lib/intake.test.ts` | Request bounds, valid structured output, provenance, missing values, model relationships, and invalid output rejection | `npm.cmd test` | **Pass** (11 tests) |
-| `T-04` | OpenAI Provider Handling | `src/lib/intake.test.ts` | Full-request input bound, 800-token output bound, timeout through body parsing, refusal detection, and malformed response handling | `npm.cmd test` | **Pass** |
-| `T-05` | Intake Route | `src/app/api/intake/route.test.ts` | Mocked successful extraction, actual-usage reconciliation, invalid output, timeout, refusal, provider errors, missing API key, rate limits, daily cap, reservation failure, and failed reconciliation | `npm.cmd test` | **Pass** (6 tests) |
-| `T-06` | Workload Form Integration | `src/components/WorkloadForm.test.ts` | Validated extraction population, editable values, missing-field preservation, invalid extraction rejection, and manual fallback error handling | `npm.cmd test` | **Pass** (5 tests) |
-| `T-07` | Supabase Safety Boundary | `src/server/intake/safety.test.ts` | Hashed IPs, authenticated RPC URLs/payloads, missing configuration, network/RPC failures, rate limiting, daily-cap denial, and reconciliation behavior | `npm.cmd test` | **Pass** (13 tests) |
-| `T-08` | Verification | Repository-wide | Lint, TypeScript checking, and production build | Separate commands below | **Pass** |
+| Area | Coverage |
+| --- | --- |
+| Cost engine and catalogue | Calculation stages, reconciliation/no double counting, validation and pricing exclusions, routing, caching, batch, Meterline, verified catalogue metadata and promotional-price expiry. |
+| Workload form and results | Manual and extracted workloads, edits/missing fields/fallback, calculation submission, dashboard result display, stale-result invalidation, conditional messages, share availability, and empty/error states. |
+| AI intake | Request/output schemas, provenance, missing values, provider/model consistency, strict output parsing, refusal, timeout, malformed response, and safety reservation/reconciliation. |
+| Report API and server store | Workload validation, server calculation, persistence, failures, report ID, and request bounds. |
+| Public report | UUID/not-found behavior, saved-result display, public serializer privacy allowlist, metadata, and Open Graph image behavior. |
+| Lead API, store, email, and form | Input validation, report association, rate limiting, persistence and duplicate behavior, provider acceptance/failure, response privacy, and form submission feedback. |
+| Journey regression | A mocked integration journey connects workload, intake/report behavior, results, public report, and lead-related UI/server behavior where represented by the test fixtures. |
 
----
+Test files use the repository's `*.test.ts` and `*.test.tsx` conventions. The end-to-end-style journey is a mocked integration test, not a real-browser test.
 
-## Latest Verification Result
+## External service mocks
 
-- `npm.cmd test` - **Pass**: 5 test files, 48 tests passed.
-- `npm.cmd run lint` - **Pass**.
-- `npm.cmd run typecheck` - **Pass**.
-- `npm.cmd run build` - **Pass**.
-- External OpenAI and Supabase interactions were mocked. These results do not claim live provider or database connectivity.
-- The workload form currently saves locally and is not yet connected to the deterministic cost engine.
+- OpenAI Responses API is stubbed at `fetch`; no API key or live call is needed.
+- Supabase PostgREST and RPC calls are stubbed; tests do not query or mutate a live database.
+- Resend requests are stubbed; tests do not send email.
+- UI tests render components in the configured Node environment and mock network/browser-facing boundaries as needed.
+
+## Limitations
+
+There is no Playwright, browser runner, React Testing Library, or live integration environment configured in `package.json`. Consequently, the suite does not validate real browser clipboard permissions, visual layout across devices, actual provider connectivity, applied database migration state, email inbox delivery, or deployed metadata/social crawler behavior. Those checks require separate controlled environments; no such results are claimed by the automated suite.
+
+The 103-test count and command outcomes are the latest implementation verification recorded before this documentation-only update. Re-run the commands above for the current checkout; this documentation change does not alter application behavior.

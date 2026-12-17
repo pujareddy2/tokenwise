@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { IntakeErrorResponseSchema, IntakeResponseSchema, type IntakeFieldName, type IntakeResponse } from "@/lib/intake";
+import type { CostEngineResult } from "@/lib/cost-engine";
+import { ReportSubmissionGate, createReportForWorkloads, reportSubmitButtonLabel } from "@/lib/reports-client";
 import {
   createDefaultWorkloadLine,
   MODELS_BY_PROVIDER,
@@ -16,6 +18,7 @@ import {
 type FieldName = keyof WorkloadLine;
 type EditableFieldName = Exclude<FieldName, "id">;
 type ErrorMap = Record<string, string>;
+type IntakeProviderMode = "checking" | "openai" | "mock" | "disabled" | "unknown";
 
 export type WorkloadDraft = {
   id: string;
@@ -44,6 +47,22 @@ const FIELD_LABELS: Record<FieldName, string> = {
   repeatedPrefixShare: "Repeated input prefix share (%)",
   eligibleRequests: "Requests eligible to wait 24 hours",
 };
+
+export function IntakeModeNotice({ mode }: { mode: IntakeProviderMode }) {
+  if (mode === "mock") {
+    return <p className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-950" role="status">DEVELOPMENT MOCK MODE — deterministic pattern matching only; no OpenAI request or API credit is used.</p>;
+  }
+  if (mode === "disabled") {
+    return <p className="mt-1 text-sm text-amber-800" role="status">Development mock extraction is disabled outside development. Configure the real OpenAI provider to enable extraction.</p>;
+  }
+  if (mode === "unknown") {
+    return <p className="mt-1 text-sm text-zinc-600" role="status">Extraction mode could not be confirmed. Manual workload entry is still available.</p>;
+  }
+  if (mode === "checking") {
+    return <p className="mt-1 text-sm text-zinc-600" role="status">Checking the configured extraction mode…</p>;
+  }
+  return <p className="mt-1 text-sm leading-6 text-zinc-600">OpenAI can draft workload fields for review. Missing or inferred values remain visible for you to confirm.</p>;
+}
 
 function getErrors(lines: WorkloadDraft[]): ErrorMap {
   const result = WorkloadLinesSchema.safeParse(lines);
@@ -83,15 +102,49 @@ function fieldId(rowIndex: number, field: FieldName) {
   return `workload-${rowIndex}-${field}`;
 }
 
-export function WorkloadForm() {
+export function WorkloadForm({
+  onCalculated,
+  onWorkloadsChanged,
+  onCalculationStarted,
+  onCalculationFailed,
+}: {
+  onCalculated?: (result: CostEngineResult, workloads: WorkloadLine[], reportId: string) => void;
+  onWorkloadsChanged?: () => void;
+  onCalculationStarted?: () => void;
+  onCalculationFailed?: (message: string) => void;
+} = {}) {
   const [lines, setLines] = useState<WorkloadDraft[]>(() => [createDefaultWorkloadLine("line-1")]);
   const [hydrated, setHydrated] = useState(false);
   const [restoreMessage, setRestoreMessage] = useState("");
   const [intakeDescription, setIntakeDescription] = useState("");
   const [intakeStatus, setIntakeStatus] = useState<"idle" | "loading" | "error" | "success">("idle");
   const [intakeMessage, setIntakeMessage] = useState("");
+  const [intakeProviderMode, setIntakeProviderMode] = useState<IntakeProviderMode>("checking");
+  const [calculationResult, setCalculationResult] = useState<CostEngineResult | null>(null);
+  const [reportId, setReportId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const submissionGate = useRef<ReportSubmissionGate | null>(null);
+  if (submissionGate.current == null) submissionGate.current = new ReportSubmissionGate();
   const errors = useMemo(() => getErrors(lines), [lines]);
   const isValid = Object.keys(errors).length === 0;
+  const canExtract = intakeDescription.trim().length >= 10;
+  const intakeButtonLabel = !hydrated
+    ? "Preparing form…"
+    : intakeStatus === "loading"
+      ? "Extracting…"
+      : intakeStatus === "error"
+        ? "Try again"
+        : intakeStatus === "success"
+          ? "Extract another workload"
+          : canExtract
+            ? "Extract workload"
+            : "Enter at least 10 characters";
+
+  function invalidateCalculation() {
+    setCalculationResult(null);
+    setReportId(null);
+    onWorkloadsChanged?.();
+  }
 
   useEffect(() => {
     const restoreTimer = window.setTimeout(() => {
@@ -118,6 +171,23 @@ export function WorkloadForm() {
   }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/intake", { method: "GET", signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Intake mode unavailable");
+        const payload: unknown = await response.json();
+        if (!payload || typeof payload !== "object" || !("providerMode" in payload)) throw new Error("Invalid intake mode response");
+        const mode = (payload as { providerMode?: unknown }).providerMode;
+        if (mode === "openai" || mode === "mock" || mode === "disabled") setIntakeProviderMode(mode);
+        else setIntakeProviderMode("unknown");
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setIntakeProviderMode("unknown");
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     if (hydrated) {
       try {
         window.localStorage.setItem(WORKLOAD_STORAGE_KEY, JSON.stringify(lines));
@@ -128,30 +198,61 @@ export function WorkloadForm() {
   }, [hydrated, lines]);
 
   function updateLine(index: number, field: EditableFieldName, value: string | number | null) {
+    invalidateCalculation();
     setLines((current) => updateWorkloadDraft(current, index, field, value));
   }
 
   function updateProvider(index: number, provider: WorkloadLine["provider"]) {
     const firstModel = MODELS_BY_PROVIDER[provider][0];
+    invalidateCalculation();
     setLines((current) => current.map((line, lineIndex) =>
       lineIndex === index ? { ...line, provider, modelId: firstModel.id } : line,
     ));
   }
 
   function addLine() {
+    invalidateCalculation();
     setLines((current) => [...current, createDefaultWorkloadLine(`line-${Date.now()}-${current.length + 1}`)]);
   }
 
   function removeLine(index: number) {
     if (lines.length === 1) return;
+    invalidateCalculation();
     setLines((current) => current.filter((_, lineIndex) => lineIndex !== index));
   }
 
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setRestoreMessage(isValid
-      ? "Workload saved locally. Cost calculation will be added in the next step."
-      : "Review the highlighted fields before continuing.");
+    if (calculationResult || reportId || intakeStatus === "loading" || !submissionGate.current?.acquire()) return;
+    if (!isValid) {
+      const message = "Review the highlighted fields before calculating.";
+      setCalculationResult(null);
+      setRestoreMessage(message);
+      onCalculationFailed?.(message);
+      submissionGate.current.release();
+      return;
+    }
+
+    setIsSaving(true);
+    onCalculationStarted?.();
+    try {
+      const validation = WorkloadLinesSchema.safeParse(lines);
+      if (!validation.success) throw new Error("Review the highlighted workload fields before calculating.");
+      const report = await createReportForWorkloads(validation.data);
+      setCalculationResult(report.result);
+      setReportId(report.reportId);
+      onCalculated?.(report.result, validation.data, report.reportId);
+      setRestoreMessage(`Report ${report.reportId} was saved securely. The dashboard below shows the server-calculated results.`);
+    } catch (error) {
+      setCalculationResult(null);
+      setReportId(null);
+      const message = error instanceof Error ? error.message : "The workload could not be calculated. Review the fields and try again.";
+      setRestoreMessage(message);
+      onCalculationFailed?.(message);
+    } finally {
+      submissionGate.current?.release();
+      setIsSaving(false);
+    }
   }
 
   async function handleIntake() {
@@ -178,12 +279,16 @@ export function WorkloadForm() {
       if (!parsed.success) throw new Error("AI intake returned invalid workload data.");
 
       const drafts = intakeResponseToDrafts(parsed.data);
+      invalidateCalculation();
       setLines(drafts);
       setIntakeStatus("success");
+      setIntakeProviderMode(parsed.data.providerMode);
+      const workloadCount = drafts.length;
+      const extractedMessage = `${workloadCount} workload${workloadCount === 1 ? "" : "s"} extracted.`;
       const missingCount = drafts.reduce((count, line) => count + (line.missingFields?.length ?? 0), 0);
       setIntakeMessage(missingCount > 0
-        ? `Workload extracted. Complete the ${missingCount} missing field${missingCount === 1 ? "" : "s"} before saving.`
-        : "Workload extracted. Review the fields before saving.");
+        ? `${extractedMessage} Complete the ${missingCount} missing field${missingCount === 1 ? "" : "s"} before saving.`
+        : `${extractedMessage} Review the fields before saving.`);
     } catch (error) {
       setIntakeStatus("error");
       setIntakeMessage(error instanceof Error ? error.message : "AI intake failed. Enter the workload manually.");
@@ -191,7 +296,7 @@ export function WorkloadForm() {
   }
 
   return (
-    <section className="mt-10 rounded-3xl border border-zinc-200 bg-white p-5 shadow-[0_24px_70px_-45px_rgba(24,24,27,0.45)] sm:p-8" aria-labelledby="workload-heading">
+    <section id="workload-form" className="mt-10 rounded-3xl border border-zinc-200 bg-white p-5 shadow-[0_24px_70px_-45px_rgba(24,24,27,0.45)] sm:p-8" aria-labelledby="workload-heading">
       <div className="flex flex-col gap-3 border-b border-zinc-100 pb-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm font-semibold text-indigo-600">Step 1 of 3</p>
@@ -205,18 +310,18 @@ export function WorkloadForm() {
 
       <div className="mt-6 rounded-2xl border border-indigo-100 bg-indigo-50/60 p-4 sm:p-5">
         <label htmlFor="intake-description" className="block text-sm font-semibold text-zinc-900">Describe a workload in your own words</label>
-        <p className="mt-1 text-sm leading-6 text-zinc-600">AI can draft workload fields for review. Missing or inferred values remain visible for you to confirm.</p>
-        <textarea id="intake-description" value={intakeDescription} maxLength={1500} onChange={(event) => setIntakeDescription(event.target.value)} aria-describedby="intake-description-help" className="field-control mt-3 min-h-28 resize-y" placeholder="Example: We run 40,000 support chats each month..." />
+        <IntakeModeNotice mode={intakeProviderMode} />
+        <textarea id="intake-description" value={intakeDescription} maxLength={1500} disabled={!hydrated || isSaving || intakeStatus === "loading"} onChange={(event) => { setIntakeDescription(event.target.value); setIntakeStatus("idle"); setIntakeMessage(""); }} aria-describedby="intake-description-help" className="field-control mt-3 min-h-28 resize-y" placeholder="Example: We run 40,000 support chats each month..." />
         <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span id="intake-description-help" className="text-xs text-zinc-500">{intakeDescription.length}/1500 characters</span>
-          <button type="button" onClick={handleIntake} disabled={intakeStatus === "loading"} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-wait disabled:opacity-60">{intakeStatus === "loading" ? "Extracting…" : "Extract workload"}</button>
+          <span id="intake-description-help" className="text-xs text-zinc-500">{!hydrated ? "Preparing your saved workload…" : `${intakeDescription.length}/1500 characters${!canExtract ? " · Enter at least 10 characters to continue" : ""}`}</span>
+          <button type="button" onClick={handleIntake} disabled={!hydrated || !canExtract || isSaving || intakeStatus === "loading"} className="rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50">{intakeButtonLabel}</button>
         </div>
-        {intakeMessage && <p className={`mt-3 text-sm ${intakeStatus === "error" ? "text-red-700" : "text-indigo-800"}`} role="status">{intakeMessage}</p>}
+        {intakeMessage && <p className={`mt-3 text-sm ${intakeStatus === "error" ? "text-red-700" : "text-indigo-800"}`} role={intakeStatus === "error" ? "alert" : "status"}>{intakeMessage}</p>}
       </div>
 
       <form className="mt-6 space-y-5" onSubmit={handleSubmit} noValidate>
         {lines.map((line, index) => (
-          <fieldset key={line.id} className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5">
+          <fieldset key={line.id} disabled={isSaving} className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4 sm:p-5 disabled:opacity-70">
             <legend className="sr-only">Workload {index + 1}</legend>
             <div className="mb-5 flex items-center justify-between gap-3">
               <div>
@@ -245,12 +350,13 @@ export function WorkloadForm() {
         ))}
 
         <div className="flex flex-col gap-3 border-t border-zinc-100 pt-6 sm:flex-row sm:items-center sm:justify-between">
-          <button type="button" onClick={addLine} className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-800 transition hover:border-zinc-400 hover:bg-zinc-50"><span className="text-lg leading-none">+</span> Add workload</button>
+          <button type="button" onClick={addLine} disabled={isSaving} className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-300 bg-white px-4 py-2.5 text-sm font-semibold text-zinc-800 transition hover:border-zinc-400 hover:bg-zinc-50 disabled:opacity-50"><span className="text-lg leading-none">+</span> Add workload</button>
           <div className="flex items-center gap-4">
             <span className={`text-sm font-medium ${isValid ? "text-emerald-700" : "text-amber-700"}`} role="status">{isValid ? "All fields look good" : "Check highlighted fields"}</span>
-            <button type="submit" className="rounded-xl bg-zinc-950 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-zinc-800">Save workload</button>
+            <button type="submit" disabled={isSaving || intakeStatus === "loading" || reportId !== null} className="rounded-xl bg-zinc-950 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-50">{reportSubmitButtonLabel(isSaving, reportId)}</button>
           </div>
         </div>
+        {calculationResult && reportId && <p className="rounded-xl border border-emerald-100 bg-emerald-50 px-4 py-3 text-sm text-emerald-800" role="status">Report saved as {reportId}. Server-calculated results are displayed below.</p>}
       </form>
     </section>
   );

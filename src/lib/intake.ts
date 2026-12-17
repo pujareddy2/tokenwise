@@ -105,6 +105,7 @@ const IntakeOutputLineSchema = z.object({
 export const IntakeResponseSchema = z.object({
   lines: z.array(IntakeOutputLineSchema).min(1).max(20),
   warnings: z.array(z.string().min(1)).max(20),
+  providerMode: z.enum(["openai", "mock"]).default("openai"),
 });
 
 export const IntakeErrorResponseSchema = z.object({
@@ -116,7 +117,7 @@ export const IntakeErrorResponseSchema = z.object({
 export type IntakeRequest = z.infer<typeof IntakeRequestSchema>;
 export type IntakeResponse = z.infer<typeof IntakeResponseSchema>;
 
-export const INTAKE_SYSTEM_PROMPT = `Extract one or more workload lines from the user's description. Return only the requested JSON structure. Never guess or calculate a value that is not explicitly supported by the description. Use null for every missing, ambiguous, or unverified workload field and list it in missingFields. Only use provider, modelId, taskType, and qualityRequirement values from the supplied allowed values. Do not invent model IDs. Set provenance to user-provided only when the value is explicit in the user's description, inferred only when the value is a clearly supported inference, and missing when the value is null. inferredFields must contain exactly the fields with inferred provenance. Do not include an id; the server assigns ids after validation.`;
+export const INTAKE_SYSTEM_PROMPT = `Extract one workload line for each distinct recurring workload described, including distinct task types or usage volumes; do not merge separate workloads into one line. If the description only specifies one workload, return one line. Return only the requested JSON structure. Never guess or calculate a value that is not explicitly supported by the description. Use null for every missing, ambiguous, or unverified workload field and list it in missingFields. Only use provider, modelId, taskType, and qualityRequirement values from the supplied allowed values. Do not invent model IDs. Set provenance to user-provided only when the value is explicit in the user's description, inferred only when the value is a clearly supported inference, and missing when the value is null. inferredFields must contain exactly the fields with inferred provenance. Do not include an id; the server assigns ids after validation.`;
 
 export const OPENAI_INTAKE_JSON_SCHEMA = {
   type: "object",
@@ -157,10 +158,69 @@ export const OPENAI_INTAKE_JSON_SCHEMA = {
 } as const;
 
 export class IntakeProviderError extends Error {
-  constructor(public readonly reason: "timeout" | "network" | "invalid_json" | "http" | "input_limit_exceeded") {
+  constructor(
+    public readonly reason: "timeout" | "network" | "invalid_json" | "http" | "input_limit_exceeded",
+    public readonly diagnostics: {
+      httpStatus?: number;
+      providerCode?: string;
+      providerType?: string;
+      contentType?: string;
+      safeMessage?: string;
+    } = {},
+  ) {
     super(reason);
     this.name = "IntakeProviderError";
   }
+}
+
+const SAFE_PROVIDER_CODES = new Set([
+  "invalid_api_key",
+  "model_not_found",
+  "insufficient_quota",
+  "rate_limit_exceeded",
+  "unsupported_value",
+  "unsupported_parameter",
+  "context_length_exceeded",
+  "server_error",
+]);
+
+const SAFE_PROVIDER_TYPES = new Set([
+  "authentication_error",
+  "invalid_request_error",
+  "permission_error",
+  "rate_limit_error",
+  "insufficient_quota",
+  "server_error",
+]);
+
+function getSafeProviderError(responseBody: string, status: number) {
+  let code: string | undefined;
+  let type: string | undefined;
+  try {
+    const parsed: unknown = JSON.parse(responseBody);
+    if (parsed && typeof parsed === "object" && "error" in parsed) {
+      const error = (parsed as { error?: unknown }).error;
+      if (error && typeof error === "object") {
+        const providerError = error as { code?: unknown; type?: unknown };
+        if (typeof providerError.code === "string" && SAFE_PROVIDER_CODES.has(providerError.code)) code = providerError.code;
+        if (typeof providerError.type === "string" && SAFE_PROVIDER_TYPES.has(providerError.type)) type = providerError.type;
+      }
+    }
+  } catch {
+    // Non-JSON gateway errors are intentionally represented only by status/content type.
+  }
+
+  const safeMessage = code === "invalid_api_key" || status === 401
+    ? "Provider authentication was rejected."
+    : code === "model_not_found" || status === 404
+      ? "The configured provider model or endpoint was not found."
+      : code === "insufficient_quota" || code === "rate_limit_exceeded" || status === 429
+        ? "The provider reported a quota or rate limit error."
+        : status >= 500
+          ? "The provider returned a server error."
+          : "The provider rejected the request.";
+
+  return { providerCode: code ?? "unclassified", providerType: type ?? "unclassified", safeMessage };
 }
 
 type IntakeFetch = typeof fetch;
@@ -200,11 +260,10 @@ export async function requestOpenAIResponse(options: {
       signal: controller.signal,
     });
 
-    if (!response.ok) throw new IntakeProviderError("http");
-
+    let responseText: string;
     try {
-      return await Promise.race([
-        response.json(),
+      responseText = await Promise.race([
+        response.text(),
         new Promise<never>((_, reject) => {
           if (controller.signal.aborted) {
             reject(new IntakeProviderError("timeout"));
@@ -216,7 +275,31 @@ export async function requestOpenAIResponse(options: {
     } catch (error) {
       if (error instanceof IntakeProviderError) throw error;
       if (error instanceof Error && error.name === "AbortError") throw new IntakeProviderError("timeout");
-      throw new IntakeProviderError("invalid_json");
+      throw new IntakeProviderError("network", {
+        httpStatus: response.status,
+        contentType: response.headers.get("content-type") ?? "none",
+        safeMessage: "The provider response body could not be read.",
+      });
+    }
+
+    const responseDiagnostics = {
+      httpStatus: response.status,
+      contentType: response.headers.get("content-type") ?? "none",
+    };
+    if (!response.ok) {
+      throw new IntakeProviderError("http", {
+        ...responseDiagnostics,
+        ...getSafeProviderError(responseText.slice(0, 8_192), response.status),
+      });
+    }
+
+    try {
+      return JSON.parse(responseText) as unknown;
+    } catch {
+      throw new IntakeProviderError("invalid_json", {
+        ...responseDiagnostics,
+        safeMessage: "The provider returned a successful response that was not valid JSON.",
+      });
     }
   } catch (error) {
     if (error instanceof IntakeProviderError) throw error;

@@ -98,6 +98,7 @@ export type CostEngineResult = {
   totals: {
     currentMonthlyUsd: number;
     optimizedMonthlyUsd: number;
+    monthlySavingsUsd: number;
     annualSavingsUsd: number;
     includedWorkloadCount: number;
     excludedWorkloadCount: number;
@@ -675,6 +676,7 @@ export function calculateCostEngine(input: CostEngineInput): CostEngineResult {
     totals: {
       currentMonthlyUsd: rounded(currentMonthlyUsd),
       optimizedMonthlyUsd: rounded(optimizedMonthlyUsd),
+      monthlySavingsUsd: rounded(currentMonthlyUsd - optimizedMonthlyUsd),
       annualSavingsUsd: rounded((currentMonthlyUsd - optimizedMonthlyUsd) * 12),
       includedWorkloadCount: included.length,
       excludedWorkloadCount: workloadResults.length - included.length,

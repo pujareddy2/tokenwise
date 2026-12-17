@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { POST } from "@/app/api/intake/route";
-import { extractOutputText, IntakeModelResponseSchema, IntakeRequestSchema, IntakeResponseSchema, requestOpenAIResponse } from "@/lib/intake";
+import { extractOutputText, INTAKE_SYSTEM_PROMPT, IntakeModelResponseSchema, IntakeRequestSchema, IntakeResponseSchema, requestOpenAIResponse } from "@/lib/intake";
 import { INTAKE_CONFIG } from "@/server/intake/config";
 
 const completeLine = {
@@ -29,6 +29,11 @@ const completeLine = {
 };
 
 describe("intake schemas", () => {
+  it("instructs intake to keep distinct recurring workloads in separate lines", () => {
+    expect(INTAKE_SYSTEM_PROMPT).toContain("one workload line for each distinct recurring workload");
+    expect(INTAKE_SYSTEM_PROMPT).toContain("do not merge separate workloads into one line");
+  });
+
   it("validates bounded natural-language requests", () => {
     expect(IntakeRequestSchema.safeParse({ description: "We run 1,000 chat requests each month." }).success).toBe(true);
     expect(IntakeRequestSchema.safeParse({ description: "short" }).success).toBe(false);
@@ -68,10 +73,81 @@ describe("intake schemas", () => {
       const signal = init?.signal;
       return {
         ok: true,
-        json: () => new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })),
+        text: () => new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })),
+        headers: new Headers({ "content-type": "application/json" }),
       } as unknown as Response;
     });
     await expect(requestOpenAIResponse({ apiKey: "test", model: "test-model", description: "A valid workload description.", timeoutMs: 5, fetchImpl })).rejects.toMatchObject({ reason: "timeout" });
+  });
+
+  it("sends the Responses API request using the configured model and strict structured output", async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      expect(String(input)).toBe("https://api.openai.com/v1/responses");
+      expect(init?.method).toBe("POST");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer synthetic-test-key");
+      const body = JSON.parse(String(init?.body)) as { model: string; text: { format: { type: string; strict: boolean } } };
+      expect(body.model).toBe(INTAKE_CONFIG.model);
+      expect(body.text.format).toMatchObject({ type: "json_schema", strict: true });
+      return Response.json({ output_text: "{}" });
+    });
+
+    await requestOpenAIResponse({ apiKey: "synthetic-test-key", model: INTAKE_CONFIG.model, description: "A valid workload description.", fetchImpl });
+  });
+
+  it.each([
+    [400, "unsupported_parameter", "invalid_request_error"],
+    [401, "invalid_api_key", "authentication_error"],
+    [403, "unclassified", "permission_error"],
+    [404, "model_not_found", "invalid_request_error"],
+    [429, "insufficient_quota", "insufficient_quota"],
+    [503, "server_error", "server_error"],
+  ])("preserves safe provider diagnostics for HTTP %s without exposing raw error content", async (status, code, type) => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ error: {
+      code,
+      type,
+      message: "private test prompt and sk-test-secret must never be propagated",
+    } }), { status, headers: { "content-type": "application/json" } }));
+
+    let captured: unknown;
+    try {
+      await requestOpenAIResponse({ apiKey: "synthetic-test-key", model: INTAKE_CONFIG.model, description: "private test prompt", fetchImpl });
+    } catch (error) {
+      captured = error;
+    }
+    expect(captured).toMatchObject({
+      reason: "http",
+      diagnostics: { httpStatus: status, providerCode: code, providerType: type },
+    });
+    expect(JSON.stringify(captured)).not.toContain("private test prompt");
+    expect(JSON.stringify(captured)).not.toContain("sk-test-secret");
+    expect(JSON.stringify(captured)).not.toContain("must never be propagated");
+  });
+
+  it("classifies an HTML gateway error using status and content type, not invented PostgREST details", async () => {
+    const fetchImpl = vi.fn(async () => new Response("<html>gateway private content</html>", {
+      status: 405,
+      headers: { "content-type": "text/html" },
+    }));
+
+    await expect(requestOpenAIResponse({ apiKey: "synthetic-test-key", model: INTAKE_CONFIG.model, description: "A valid workload description.", fetchImpl }))
+      .rejects.toMatchObject({ reason: "http", diagnostics: { httpStatus: 405, contentType: "text/html", providerCode: "unclassified" } });
+  });
+
+  it("distinguishes a network failure from provider HTTP errors", async () => {
+    const fetchImpl = vi.fn(async () => { throw new TypeError("private network details"); });
+
+    await expect(requestOpenAIResponse({ apiKey: "synthetic-test-key", model: INTAKE_CONFIG.model, description: "A valid workload description.", fetchImpl }))
+      .rejects.toMatchObject({ reason: "network" });
+  });
+
+  it("identifies successful HTTP responses with malformed JSON", async () => {
+    const fetchImpl = vi.fn(async () => new Response("not-json", {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    }));
+
+    await expect(requestOpenAIResponse({ apiKey: "synthetic-test-key", model: INTAKE_CONFIG.model, description: "A valid workload description.", fetchImpl }))
+      .rejects.toMatchObject({ reason: "invalid_json", diagnostics: { httpStatus: 200 } });
   });
 
   it("sends the configured output limit to OpenAI", async () => {
